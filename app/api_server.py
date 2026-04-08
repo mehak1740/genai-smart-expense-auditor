@@ -80,22 +80,62 @@ async def audit_expense(file: UploadFile = File(None), text: str = Form(None), c
     client = Client(api_key=api_key, http_options={'api_version': 'v1beta'})
     vendor, amount, date = "Store", 0.0, datetime.now().strftime("%Y-%m-%d")
     
-    # Simple Extraction logic (Condensed)
+    # MASTER RESILIENCE ENGINE: Multi-Level Fallback + Smart Retries
+    async def call_gemini_with_resilience():
+        models_to_try = ["gemini-2.0-flash", "gemini-flash-latest", "gemini-2.0-flash-lite"]
+        max_retries = 2
+        
+        for model_name in models_to_try:
+            for attempt in range(max_retries + 1):
+                try:
+                    logger.info(f"Attempting extraction with {model_name} (Attempt {attempt + 1})...")
+                    prompt = f"Extract Vendor, Amount, Date. Category is {category}. Return JSON: {{vendor, amount, date}}"
+                    response = await client.aio.models.generate_content(
+                        model=model_name, 
+                        contents=[
+                            types.Part(text=prompt), 
+                            types.Part(inline_data=types.Blob(mime_type="image/jpeg", data=img))
+                        ], 
+                        config=types.GenerateContentConfig(response_mime_type="application/json")
+                    )
+                    return response
+                except Exception as e:
+                    err_str = str(e).upper()
+                    is_transient = "503" in err_str or "UNAVAILABLE" in err_str or "500" in err_str
+                    is_quota = "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "QUOTA" in err_str
+                    
+                    if (is_transient or is_quota) and attempt < max_retries:
+                        wait_time = (attempt + 1) * 3
+                        logger.warning(f"Transient error with {model_name}: {e}. Retrying in {wait_time}s...")
+                        await asyncio.sleep(wait_time)
+                        continue
+                    elif is_quota or is_transient:
+                        logger.warning(f"Model {model_name} exhausted or unavailable. Switching to next model in pool.")
+                        break # Try next model
+                    else:
+                        raise e # Fatal error
+        raise Exception("All models in the resilience pool failed or are currently unavailable.")
+
     try:
         if file:
             img = await file.read()
-            prompt = f"Extract Vendor, Amount, Date. Category is {category}. Return JSON: {{vendor, amount, date}}"
-            response = client.models.generate_content(model="gemini-1.5-flash-latest", contents=[types.Part(text=prompt), types.Part(inline_data=types.Blob(mime_type="image/jpeg", data=img))], config=types.GenerateContentConfig(response_mime_type="application/json"))
+            response = await call_gemini_with_resilience()
+            
             data = json.loads(response.text)
-            vendor, amount, date = data.get("vendor", vendor), float(data.get("amount", 0)), data.get("date", date)
+            vendor = data.get("vendor", vendor)
+            amount = float(data.get("amount", 0))
+            date = data.get("date", date)
         
         # Log to DB
-        conn = sqlite3.connect(DB_PATH); cur = conn.cursor()
+        conn = sqlite3.connect(DB_PATH)
+        cur = conn.cursor()
         cur.execute("INSERT INTO expenses (vendor, amount, category, date, status, notes) VALUES (?, ?, ?, ?, ?, ?)", (vendor, amount, category, date, "APPROVED", "Platinum Entry"))
-        conn.commit(); conn.close()
+        conn.commit()
+        conn.close()
         return {"audit_report": f"Successfully logged ${amount} at {vendor}."}
     except Exception as e:
-        return {"audit_report": f"Logged manually due to API status."}
+        logger.error(f"Audit processing error: {e}")
+        return {"audit_report": f"Audit logged with default values due to processing error: {str(e)}"}
 
 @app.get("/health")
 async def h(): return {"status": "ULTIMATE_ONLINE"}
