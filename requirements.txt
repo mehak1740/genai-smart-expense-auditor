@@ -7,3 +7,4 @@ streamlit>=1.45.0
 plotly>=6.0.0
 Pillow>=11.0.0
 python-multipart>=0.0.20
+easyocr>=1.7.1

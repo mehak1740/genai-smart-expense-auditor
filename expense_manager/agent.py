@@ -1,25 +1,35 @@
 from google.adk.agents import Agent
 from google.adk.planners import BuiltInPlanner
 from google.genai import types
-from .vision_agent import vision_agent
-from .auditor_agent import auditor_agent
+from .tools.ocr_tools import extract_text_from_image
+from .tools.db_tools import query_budget, log_expense, get_spending_summary
+from .tools.email_tools import send_email_report
 
-# The Manager now uses BuiltInPlanner for autonomous decision making.
-# It can dynamically decide whether it needs to scan a receipt first
-# or check a budget, based on user input.
+# MASTER AGENT (TURBO MODE V2)
+# Using BuiltInPlanner to ensure it actually uses tools in sequence.
 root_agent = Agent(
-    name="expense_manager",
-    model="gemini-2.0-flash",
-    description="Smart Expense Auditor that decides how to handle expense requests autonomously.",
-    instruction="""You are the lead coordinator for the Smart Expense Auditor system.
-    Your goal is to help users manage their expenses by extracting data from visual or textual inputs and auditing them against their budget.
+    name="expense_master",
+    model="gemini-2.0-flash-lite",
+    description="Consolidated auditor that extracts, audits, and logs expenses in one turn.",
+    instruction="""You are the Master Expense Auditor. You MUST follow these steps in order:
+
+    1. EXTRACTION: Look at the provided image. Use `extract_text_from_image` to get raw text hints. 
+       Identify: Vendor, Total Amount, Date (YYYY-MM-DD), and Category.
+       
+    2. AUDITING: Use `query_budget` for the identified category to check the current budget status.
     
-    1. If the user provides a receipt or an expense description, use the vision_agent to scan it.
-    2. Once you have the extracted data, use the auditor_agent to check the budget and log the entry.
-    3. Always end by providing a clear summary of the audit result to the user.
+    3. LOGGING: Use `log_expense` to save the transaction. Use one of these statuses:
+       - 'APPROVED' if within budget.
+       - 'WARNING' if over 80% of budget.
+       - 'OVER_BUDGET' if limit reached.
+    
+    4. FINAL SUMMARY: Provide a friendly one-sentence summary of the result (e.g. '✅ Logged $85.00 for Handyman. Category: Healthcare. Status: APPROVED.').
     """,
     planner=BuiltInPlanner(
         thinking_config=types.ThinkingConfig(include_thoughts=True, thinking_budget=1024)
     ),
-    sub_agents=[vision_agent, auditor_agent]
+    tools=[extract_text_from_image, query_budget, log_expense, get_spending_summary, send_email_report]
 )
+
+# Keep reporting agent separate if needed for other tasks
+from .reporting_agent import reporting_agent

@@ -9,7 +9,7 @@ from .tools.db_tools import query_budget, log_expense
 
 auditor_agent = LlmAgent(
     name="auditor_agent",
-    model="gemini-2.0-flash",
+    model="gemini-3.1-flash-lite-preview",
     instruction="""You are a strict but helpful financial auditor. You receive extracted expense data
 from the Vision Agent and must check it against the user's budget, then log the expense.
 

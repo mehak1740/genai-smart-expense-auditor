@@ -9,7 +9,7 @@ from .tools.email_tools import send_email_report
 
 reporting_agent = LlmAgent(
     name="reporting_agent",
-    model="gemini-2.0-flash",
+    model="gemini-3.1-flash-lite-preview",
     instruction="""You are a professional financial advisor. Your task is to generate and send
     comprehensive expense reports.
     
