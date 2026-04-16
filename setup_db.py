@@ -33,7 +33,10 @@ def create_tables(conn: sqlite3.Connection):
             amount REAL NOT NULL,
             status TEXT NOT NULL DEFAULT 'APPROVED',
             notes TEXT DEFAULT '',
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            created_at TIMESTAMP,
+            amount_usd REAL,
+            amount_inr REAL,
+            original_currency TEXT,
             FOREIGN KEY (category) REFERENCES budgets(category)
         )
     """)
@@ -86,9 +89,22 @@ def seed_sample_expenses(conn: sqlite3.Connection):
         ("2026-04-06", "Lyft", "Transportation", 18.50, "APPROVED", "Ride to airport"),
     ]
 
+    # Prepare seed data with dual currency and IST timestamps
+    rate = 83.5
+    processed_seeds = []
+    from datetime import datetime, timedelta, timezone
+    ist_now = (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
+
+    for e in sample_expenses:
+        date, vendor, cat, amt, status, note = e
+        currency = "INR" if amt >= 1000 else "USD"
+        amt_usd = amt if currency == "USD" else round(amt / rate, 2)
+        amt_inr = amt if currency == "INR" else round(amt * rate, 2)
+        processed_seeds.append((date, vendor, cat, amt, status, note, ist_now, amt_usd, amt_inr, currency))
+
     cursor.executemany(
-        "INSERT INTO expenses (date, vendor, category, amount, status, notes) VALUES (?, ?, ?, ?, ?, ?)",
-        sample_expenses
+        "INSERT INTO expenses (date, vendor, category, amount, status, notes, created_at, amount_usd, amount_inr, original_currency) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        processed_seeds
     )
 
     conn.commit()

@@ -93,25 +93,30 @@ def query_budget(category: str) -> dict:
 def log_expense(vendor: str, amount: float, category: str, date: str, status: str, notes: str) -> dict:
     """
     Logs a new expense entry into the database after auditing.
-
-    Args:
-        vendor: The name of the store or service (e.g. 'Starbucks', 'Uber').
-        amount: The expense amount as a number (e.g. 5.50).
-        category: The expense category (e.g. 'Food & Coffee', 'Transportation').
-        date: The date of the expense in YYYY-MM-DD format (e.g. '2026-04-03').
-        status: The audit decision - one of 'APPROVED', 'WARNING', or 'OVER_BUDGET'.
-        notes: Additional notes about the audit decision or expense.
-
-    Returns:
-        A confirmation dictionary with the new expense ID.
     """
     conn = _get_connection()
     try:
         cursor = conn.cursor()
 
+        # Heuristic/Detection for currency if not provided (defaulting to logic from API)
+        # In a real tool call, amount might be in original currency.
+        # We assume USD for low amounts and INR for high amounts if not specified.
+        currency = "INR" if amount >= 1000 else "USD"
+        rate = 83.5
+        amount_usd = amount if currency == "USD" else round(amount / rate, 2)
+        amount_inr = amount if currency == "INR" else round(amount * rate, 2)
+        
+        # IST Timezone
+        ist_now = (datetime.now() + timedelta(hours=0)).strftime("%Y-%m-%d %H:%M:%S") 
+        # Note: Added 0 hours because local machine is already IST, 
+        # but to be safe on servers let's use the same logic as API server:
+        from datetime import timezone
+        ist_now = (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
+
         cursor.execute(
-            "INSERT INTO expenses (date, vendor, category, amount, status, notes) VALUES (?, ?, ?, ?, ?, ?)",
-            (date, vendor, category, amount, status, notes)
+            """INSERT INTO expenses (date, vendor, category, amount, status, notes, created_at, amount_usd, amount_inr, original_currency) 
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (date, vendor, category, amount, status, notes, ist_now, amount_usd, amount_inr, currency)
         )
         conn.commit()
 
@@ -120,7 +125,7 @@ def log_expense(vendor: str, amount: float, category: str, date: str, status: st
         return {
             "success": True,
             "expense_id": expense_id,
-            "message": f"Expense logged successfully (ID: {expense_id}): ${amount:.2f} at {vendor} [{status}]"
+            "message": f"Expense logged successfully (ID: {expense_id}): ${amount_usd:.2f} / ₹{amount_inr:.2f} at {vendor} [{status}]"
         }
     finally:
         conn.close()

@@ -10,7 +10,7 @@ import uuid
 import logging
 import re
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -38,7 +38,8 @@ def init_db():
     cur.execute("""
         CREATE TABLE IF NOT EXISTS expenses (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            vendor TEXT, amount REAL, category TEXT, date TEXT, status TEXT, notes TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            vendor TEXT, amount REAL, category TEXT, date TEXT, status TEXT, notes TEXT, 
+            created_at TIMESTAMP, amount_usd REAL, amount_inr REAL, original_currency TEXT
         )
     """)
     # Seed
@@ -89,7 +90,7 @@ async def audit_expense(file: UploadFile = File(None), text: str = Form(None), c
             for attempt in range(max_retries + 1):
                 try:
                     logger.info(f"Attempting extraction with {model_name} (Attempt {attempt + 1})...")
-                    prompt = f"Extract Vendor, Amount, Date. Category is {category}. Return JSON: {{vendor, amount, date}}"
+                    prompt = f"Extract Vendor, Amount, Currency (detect INR or USD), Date (strictly YYYY-MM-DD). Category is {category}. Return JSON: {{vendor, amount, currency, date}}"
                     response = await client.aio.models.generate_content(
                         model=model_name, 
                         contents=[
@@ -121,21 +122,38 @@ async def audit_expense(file: UploadFile = File(None), text: str = Form(None), c
             img = await file.read()
             response = await call_gemini_with_resilience()
             
-            data = json.loads(response.text)
-            vendor = data.get("vendor", vendor)
-            amount = float(data.get("amount", 0))
-            date = data.get("date", date)
+        # Currency Conversion & IST Time
+        currency = data.get("currency", "USD").upper()
+        if currency not in ["USD", "INR"]: currency = "INR" if amount >= 1000 else "USD"
         
+        rate = 83.5
+        amount_usd = amount if currency == "USD" else round(amount / rate, 2)
+        amount_inr = amount if currency == "INR" else round(amount * rate, 2)
+        ist_now = (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
+
         # Log to DB
         conn = sqlite3.connect(DB_PATH)
         cur = conn.cursor()
-        cur.execute("INSERT INTO expenses (vendor, amount, category, date, status, notes) VALUES (?, ?, ?, ?, ?, ?)", (vendor, amount, category, date, "APPROVED", "Platinum Entry"))
+        cur.execute("""
+            INSERT INTO expenses (vendor, amount, category, date, status, notes, created_at, amount_usd, amount_inr, original_currency) 
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (vendor, amount, category, date, "APPROVED", "Platinum Entry", ist_now, amount_usd, amount_inr, currency))
         conn.commit()
         conn.close()
-        return {"audit_report": f"Successfully logged ${amount} at {vendor}."}
+        return {"audit_report": f"Logged: ${amount_usd} | ₹{amount_inr} at {vendor}."}
     except Exception as e:
         logger.error(f"Audit processing error: {e}")
         return {"audit_report": f"Audit logged with default values due to processing error: {str(e)}"}
+
+@app.delete("/expenses/{ex_id}")
+async def del_ex(ex_id: int):
+    try:
+        conn = sqlite3.connect(DB_PATH); cur = conn.cursor()
+        cur.execute("DELETE FROM expenses WHERE id = ?", (ex_id,))
+        conn.commit(); conn.close()
+        return {"status": "success", "message": f"Deleted expense ID {ex_id}"}
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"error": str(e)})
 
 @app.get("/health")
 async def h(): return {"status": "ULTIMATE_ONLINE"}
